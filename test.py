@@ -1,6 +1,7 @@
 """
 Evaluates the trained model on a held-out test/validation CSV and
-reports Accuracy, Quadratic Weighted Kappa (QWK), and AUC.
+reports Accuracy, Quadratic Weighted Kappa (QWK), AUC, per-class
+Precision/Recall/F1, and a confusion matrix.
 
 Usage:
     python test.py                              # defaults to aptos_val_split.csv
@@ -12,7 +13,10 @@ import sys
 import torch
 import numpy as np
 from torch.utils.data import DataLoader
-from sklearn.metrics import accuracy_score, cohen_kappa_score, roc_auc_score, confusion_matrix
+from sklearn.metrics import (
+    accuracy_score, cohen_kappa_score, roc_auc_score, confusion_matrix,
+    classification_report,
+)
 import torch.nn.functional as F
 
 from dataset import DRDataset, get_eval_transforms
@@ -20,6 +24,17 @@ from grad_cam import generate_gradcam
 from model import build_model
 
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+GRADE_NAMES = [
+    "0 - No DR",
+    "1 - Mild",
+    "2 - Moderate",
+    "3 - Severe",
+    "4 - Proliferative",
+]
+
+# Short names used inside the per-grade 2x2 tables
+SHORT_NAMES = ["No DR", "Mild", "Moderate", "Severe", "Proliferative"]
 
 
 def load_trained_model(checkpoint_path="best_model_stage2.pt", num_classes=5):
@@ -90,6 +105,49 @@ def compute_metrics(y_true, y_pred, y_probs, num_classes=5):
     return metrics
 
 
+def compute_confusion_counts(cm):
+    """
+    Derives per-class TP/FP/FN/TN from a multi-class confusion matrix,
+    one-vs-rest. For class i:
+      TP = cm[i, i]                        (predicted i, actually i)
+      FN = row i sum - TP                  (actually i, predicted something else)
+      FP = column i sum - TP               (predicted i, actually something else)
+      TN = total - TP - FN - FP            (everything else)
+    Returns a list of dicts, one per class, in class-index order.
+    """
+    total = cm.sum()
+    counts = []
+    for i in range(cm.shape[0]):
+        tp = int(cm[i, i])
+        fn = int(cm[i, :].sum() - tp)
+        fp = int(cm[:, i].sum() - tp)
+        tn = int(total - tp - fn - fp)
+        counts.append({"TP": tp, "FP": fp, "FN": fn, "TN": tn})
+    return counts
+
+
+def print_grade_tables(cm):
+    """
+    Prints one 2x2 table per grade (one-vs-rest):
+
+                        Predicted <grade>   Predicted Not <grade>
+      Actual <grade>         TP                    FN
+      Actual Not <grade>     FP                    TN
+    """
+    for full_name, short, c in zip(GRADE_NAMES, SHORT_NAMES, compute_confusion_counts(cm)):
+        pos = f"Predicted {short}"
+        neg = f"Predicted Not {short}"
+        row_pos = f"Actual {short}"
+        row_neg = f"Actual Not {short}"
+        label_w = len(row_neg) + 2
+        col_w = max(len(pos), len(neg)) + 4
+
+        print(f"\nGrade {full_name}")
+        print(f"{'':<{label_w}}{pos:^{col_w}}{neg:^{col_w}}")
+        print(f"{row_pos:<{label_w}}{'TP = ' + str(c['TP']):^{col_w}}{'FN = ' + str(c['FN']):^{col_w}}")
+        print(f"{row_neg:<{label_w}}{'FP = ' + str(c['FP']):^{col_w}}{'TN = ' + str(c['TN']):^{col_w}}")
+
+
 def print_report(metrics, y_true, y_pred):
     print("\n" + "=" * 40)
     print("EVALUATION RESULTS")
@@ -101,8 +159,21 @@ def print_report(metrics, y_true, y_pred):
         print(f"AUC (weighted avg)  : {metrics['auc_weighted']:.4f}")
     print("=" * 40)
 
-    print("\nConfusion Matrix (rows = true grade, columns = predicted grade):")
     cm = confusion_matrix(y_true, y_pred, labels=list(range(5)))
+
+    # ---- One 2x2 TP / FP / FN / TN table per grade (one-vs-rest) ----
+    print("\nPer-Grade TP / FP / FN / TN Tables (one-vs-rest):")
+    print_grade_tables(cm)
+
+    # ---- Per-class Precision / Recall / F1 (derived from the same ----
+    # ---- TP/FP/FN/TN above) ----
+    print("\nPer-Class Precision / Recall / F1:")
+    print(classification_report(
+        y_true, y_pred, labels=list(range(5)), target_names=GRADE_NAMES,
+        digits=4, zero_division=0,
+    ))
+
+    print("Confusion Matrix (rows = true grade, columns = predicted grade):")
     header = "      " + "".join([f"P{c:<6}" for c in range(5)])
     print(header)
     for i, row in enumerate(cm):

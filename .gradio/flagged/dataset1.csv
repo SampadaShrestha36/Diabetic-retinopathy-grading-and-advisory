@@ -1,0 +1,3 @@
+Upload fundus image,Grad-CAM explanation,Prediction,Class probabilities,timestamp
+.gradio\flagged\Upload fundus image\79f21b50e55b4c100365\grade 4 image2.png,.gradio\flagged\Grad-CAM explanation\e8f5cc41dfe4b9f5ee1c\image.webp,"Predicted grade: 4 — Proliferative DR
+Confidence: 99.0%","{""label"": ""4 \u2014 Proliferative DR"", ""confidences"": [{""label"": ""4 \u2014 Proliferative DR"", ""confidence"": 0.9898636937141418}, {""label"": ""2 \u2014 Moderate"", ""confidence"": 0.007607497274875641}, {""label"": ""3 \u2014 Severe"", ""confidence"": 0.0024879034608602524}, {""label"": ""1 \u2014 Mild"", ""confidence"": 4.0907216316554695e-05}, {""label"": ""0 \u2014 No DR"", ""confidence"": 3.826922423399992e-08}]}",2026-09-09 08:12:45.011229
