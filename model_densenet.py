@@ -1,12 +1,16 @@
 """
 Step 5 (DenseNet-121 variant): DenseNet-121 model, adapted for 5-class DR grading.
+
+dropout_p > 0 puts a Dropout layer in front of the final classification
+layer for Monte Carlo Dropout (see uncertainty.py). dropout_p=0 (default)
+keeps the original single-Linear head, so existing checkpoints still load.
 """
 
 import torch.nn as nn
 from torchvision import models
 
 
-def build_model(num_classes=5, pretrained=True):
+def build_model(num_classes=5, pretrained=True, dropout_p=0.0):
     """
     Loads DenseNet-121 pretrained on ImageNet, and replaces the final
     1000-class layer with a 5-class layer for DR grading (0-4).
@@ -16,7 +20,13 @@ def build_model(num_classes=5, pretrained=True):
     # model.classifier is the final classification layer — swap it out
     # (DenseNet's equivalent of ResNet's model.fc)
     num_features = model.classifier.in_features
-    model.classifier = nn.Linear(num_features, num_classes)
+    if dropout_p > 0:
+        model.classifier = nn.Sequential(
+            nn.Dropout(p=dropout_p),
+            nn.Linear(num_features, num_classes),
+        )
+    else:
+        model.classifier = nn.Linear(num_features, num_classes)
 
     return model
 
@@ -57,13 +67,9 @@ def unfreeze_backbone(model, unfreeze_from_layer="denseblock3"):
 if __name__ == "__main__":
     model = build_model(num_classes=5, pretrained=True)
 
-    # Stage 1: train only the new head
     model = freeze_backbone(model)
     print("Stage 1: backbone frozen, only classifier layer trainable")
 
-    # ... train for a few epochs here ...
-
-    # Stage 2: unfreeze deeper layers, continue training at a lower LR
     model = unfreeze_backbone(model, unfreeze_from_layer="denseblock3")
     print("Stage 2: denseblock3, denseblock4, and classifier are now trainable")
 

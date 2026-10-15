@@ -1,27 +1,21 @@
 """
-Gradio app: upload a fundus image, get a DR severity grade and a Grad-CAM
-explanation of which regions drove the prediction.
+Gradio app: upload a fundus image and get
+  - the predicted DR grade,
+  - a Grad-CAM picture showing where the model looked,
+  - an uncertainty score from Monte Carlo Dropout, with a "review" flag.
 
-Preprocessing mirrors preprocessing.py's preprocess_image exactly (this
-app calls it directly rather than reimplementing any step): load -> RGB
-convert -> circular_crop -> quality check (blur/darkness) -> CLAHE or Ben
-Graham enhancement -> resize to 224x224.
+The model is the ResNet-50 trained by train.py (python train.py).
+Run python test_uncertainty.py once, so the review flag has a threshold.
 
-IMPORTANT: set USE_BEN_GRAHAM below to whatever value you actually passed
-to train.py's --ben_graham flag when training best_model_stage2.pt. If
-the checkpoint was trained with Ben Graham enhancement but this app runs
-CLAHE instead (or vice versa), the model sees systematically different
-inputs at inference than it learned on, which can quietly hurt accuracy
-with no error or warning.
-
-(Monte Carlo Dropout uncertainty removed for now — your current model.py
-has no dropout layers, so that part needed a modified architecture. Add
-it back later once you're ready to revisit that.)
+Preprocessing uses preprocessing.py's preprocess_image, the same function
+used for training. Set USE_BEN_GRAHAM to match how the model was trained.
 """
+
+import json
+import os
 
 import numpy as np
 import torch
-import torch.nn.functional as F
 import cv2
 import gradio as gr
 
@@ -29,15 +23,15 @@ from model import build_model
 from dataset import get_eval_transforms, IMAGENET_MEAN, IMAGENET_STD
 from preprocessing import preprocess_image
 from grad_cam import GradCAM
+from uncertainty import predict_many_times, summarize
 
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
-CHECKPOINT_PATH = "best_model_stage2.pt"
-
-# Must match whichever flag value was used when this checkpoint was
-# trained (train.py's --ben_graham). False = CLAHE (preprocess_image's
-# default), True = Ben Graham local-average subtraction.
-USE_BEN_GRAHAM = False
+CHECKPOINT_PATH = "best_model_stage2_dropout.pt"   # created by train.py
+DROPOUT_P = 0.3                  # must match DROPOUT_P in train.py
+NUM_PASSES = 30                  # how many times each image is shown to the model
+THRESHOLD_FILE = "uncertainty_thresholds.json"   # created by test_uncertainty.py
+USE_BEN_GRAHAM = False           # True only if you trained with --ben_graham
 
 GRADE_NAMES = {
     0: "No DR",
@@ -48,12 +42,20 @@ GRADE_NAMES = {
 }
 
 
-def load_trained_model(checkpoint_path, num_classes=5):
-    model = build_model(num_classes=num_classes, pretrained=False)
-    model.load_state_dict(torch.load(checkpoint_path, map_location=device))
+def load_model():
+    model = build_model(num_classes=5, pretrained=False, dropout_p=DROPOUT_P)
+    model.load_state_dict(torch.load(CHECKPOINT_PATH, map_location=device))
     model.to(device)
     model.eval()
     return model
+
+
+def load_review_threshold():
+    """Uncertainty value above which an image is flagged (None if not calculated yet)."""
+    if not os.path.exists(THRESHOLD_FILE):
+        return None
+    with open(THRESHOLD_FILE) as f:
+        return json.load(f).get("resnet50")
 
 
 def denormalize(image_tensor):
@@ -68,14 +70,14 @@ def make_gradcam_overlay(image_tensor, cam):
     image_uint8 = (image * 255).astype(np.uint8)
     heatmap = cv2.applyColorMap((cam * 255).astype(np.uint8), cv2.COLORMAP_JET)
     heatmap = cv2.cvtColor(heatmap, cv2.COLOR_BGR2RGB)
-    overlay = cv2.addWeighted(image_uint8, 0.55, heatmap, 0.45, 0)
-    return overlay
+    return cv2.addWeighted(image_uint8, 0.55, heatmap, 0.45, 0)
 
 
-# ---- Load once at startup, not per-request ----
-model = load_trained_model(CHECKPOINT_PATH)
+# ---- Load once at startup, not for every upload ----
+model = load_model()
 transform = get_eval_transforms()
 explainer = GradCAM(model, model.layer4[-1])
+review_threshold = load_review_threshold()
 
 
 def predict(image_path):
@@ -88,19 +90,32 @@ def predict(image_path):
 
     image_tensor = transform(image).unsqueeze(0).to(device)
 
-    cam, logits = explainer(image_tensor)
-    probs = F.softmax(logits, dim=0).cpu().numpy()
-    predicted_class = int(probs.argmax())
-    confidence = float(probs[predicted_class])
+    # 1) Show the image to the model many times with dropout ON
+    result = summarize(predict_many_times(model, image_tensor, NUM_PASSES))
+    predicted_class = int(result["predicted"][0])
+    uncertainty = float(result["uncertainty"][0])
+
+    # 2) Grad-CAM for the predicted grade (dropout is OFF again here)
+    cam, _ = explainer(image_tensor, class_index=predicted_class)
     overlay = make_gradcam_overlay(image_tensor, cam)
 
+    # 3) Flag the image if the model is unusually unsure
+    if review_threshold is None:
+        flag = "not available yet (run test_uncertainty.py first)"
+    elif uncertainty >= review_threshold:
+        flag = "HIGH UNCERTAINTY - please have this image checked by a doctor"
+    else:
+        flag = "none"
+
     summary = (
-        f"Predicted grade: {predicted_class} — {GRADE_NAMES[predicted_class]}\n"
-        f"Confidence: {confidence:.1%}"
+        f"Predicted grade: {predicted_class} - {GRADE_NAMES[predicted_class]}\n"
+        f"Confidence: {float(result['confidence'][0]):.1%}\n"
+        f"Uncertainty score: {uncertainty:.3f}  (0 = very sure, 1 = just guessing)\n"
+        f"Spread between passes: {float(result['spread'][0]):.3f}\n"
+        f"Review flag: {flag}"
     )
 
-    class_probs = {f"{i} — {GRADE_NAMES[i]}": float(probs[i]) for i in range(5)}
-
+    class_probs = {f"{i} - {GRADE_NAMES[i]}": float(result["mean_probs"][0][i]) for i in range(5)}
     return overlay, summary, class_probs
 
 
@@ -109,13 +124,14 @@ demo = gr.Interface(
     inputs=gr.Image(type="filepath", label="Upload fundus image"),
     outputs=[
         gr.Image(label="Grad-CAM explanation"),
-        gr.Textbox(label="Prediction", lines=3),
+        gr.Textbox(label="Prediction & uncertainty", lines=6),
         gr.Label(label="Class probabilities", num_top_classes=5),
     ],
     title="Diabetic Retinopathy Grading",
     description=(
-        "Upload a fundus image to get a DR severity grade (0-4) and a "
-        "Grad-CAM heatmap showing which regions drove the prediction."
+        "Upload a fundus image to get a DR severity grade (0-4), a Grad-CAM "
+        "heatmap showing which regions drove the prediction, and an "
+        "uncertainty score from Monte Carlo Dropout."
     ),
 )
 

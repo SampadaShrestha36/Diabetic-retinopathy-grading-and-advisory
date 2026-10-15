@@ -3,8 +3,10 @@ Step 6 (DenseNet-121 variant): Training loop.
 Two-stage fine-tuning + weighted loss (for class imbalance) + QWK tracking.
 
 Identical pipeline to train.py (ResNet-50), swapped to a DenseNet-121
-backbone via model_densenet.py. Checkpoints/best-model files are saved
-under *_densenet names so they don't collide with your ResNet-50 run.
+backbone via model_densenet.py, with a Dropout layer in front of the final
+layer (DROPOUT_P, defined in train.py) for Monte Carlo Dropout uncertainty.
+The model is saved as best_model_stage2_densenet_dropout.pt, so your old
+best_model_stage2_densenet.pt is not overwritten.
 """
 
 import os
@@ -17,7 +19,7 @@ from sklearn.utils.class_weight import compute_class_weight
 
 from dataset import DRDataset, get_train_transforms, get_eval_transforms
 from model_densenet import build_model, freeze_backbone, unfreeze_backbone
-from train import train_one_stage, evaluate, get_class_weights, device
+from train import train_one_stage, evaluate, get_class_weights, device, DROPOUT_P  # NEW: DROPOUT_P
 
 if __name__ == "__main__":
     import sys
@@ -36,7 +38,7 @@ if __name__ == "__main__":
     print(f"APTOS: {len(aptos_df)} images | DDR: {len(ddr_df)} images | "
           f"Combined: {len(combined_df)} images")
 
-    # Reuses the SAME split files as the ResNet-50 run (same random_state=42
+    # Reuses the SAME split as the ResNet-50 run (same random_state=42
     # and same source CSV), so both backbones are trained/evaluated on
     # identical train/val partitions for a fair comparison.
     train_df, val_df = train_test_split(
@@ -76,13 +78,15 @@ if __name__ == "__main__":
     criterion = nn.CrossEntropyLoss(weight=class_weights)
 
     # ---- Model ----
-    model = build_model(num_classes=5, pretrained=True).to(device)
+    # NEW: dropout_p adds the Dropout layer in front of the final layer
+    model = build_model(num_classes=5, pretrained=True, dropout_p=DROPOUT_P).to(device)
 
     # ---- Stage 1: frozen backbone, higher LR on head only ----
     model = freeze_backbone(model)
     optimizer_stage1 = torch.optim.Adam(model.classifier.parameters(), lr=1e-3, weight_decay=5e-4)
+    # NEW: stage name ends in _dropout so the old checkpoints are not overwritten
     model, _ = train_one_stage(model, train_loader, val_loader, optimizer_stage1,
-                                criterion, num_epochs=5, stage_name="stage1_densenet")
+                                criterion, num_epochs=5, stage_name="stage1_densenet_dropout")
 
     # ---- Stage 2: unfreeze deeper layers, lower LR across all trainable params ----
     # denseblock3 onward is DenseNet-121's equivalent of ResNet-50's default
@@ -93,6 +97,7 @@ if __name__ == "__main__":
         filter(lambda p: p.requires_grad, model.parameters()), lr=1e-5, weight_decay=5e-4
     )
     model, best_qwk = train_one_stage(model, train_loader, val_loader, optimizer_stage2,
-                                       criterion, num_epochs=60, stage_name="stage2_densenet", patience=8)
+                                       criterion, num_epochs=60, stage_name="stage2_densenet_dropout", patience=8)
 
     print(f"Best validation QWK: {best_qwk:.4f}")
+    print("Saved model: best_model_stage2_densenet_dropout.pt")

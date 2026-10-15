@@ -3,8 +3,10 @@ Step 6 (EfficientNet-B0 variant): Training loop.
 Two-stage fine-tuning + weighted loss (for class imbalance) + QWK tracking.
 
 Identical pipeline to train.py (ResNet-50), swapped to an EfficientNet-B0
-backbone via model_efficientnet.py. Checkpoints/best-model files are saved
-under *_efficientnet names so they don't collide with your other runs.
+backbone via model_efficientnet.py, with a Dropout layer in front of the final
+layer (DROPOUT_P, defined in train.py) for Monte Carlo Dropout uncertainty.
+The model is saved as best_model_stage2_efficientnet_dropout.pt, so your old
+best_model_stage2_efficientnet.pt is not overwritten.
 """
 
 import torch
@@ -14,7 +16,7 @@ from torch.utils.data import DataLoader
 
 from dataset import DRDataset, get_train_transforms, get_eval_transforms
 from model_efficientnet import build_model, freeze_backbone, unfreeze_backbone
-from train import train_one_stage, evaluate, get_class_weights, device
+from train import train_one_stage, evaluate, get_class_weights, device, DROPOUT_P  # NEW: DROPOUT_P
 
 if __name__ == "__main__":
     import sys
@@ -73,13 +75,14 @@ if __name__ == "__main__":
     criterion = nn.CrossEntropyLoss(weight=class_weights)
 
     # ---- Model ----
-    model = build_model(num_classes=5, pretrained=True).to(device)
+    # NEW: dropout_p adds the Dropout layer in front of the final layer
+    model = build_model(num_classes=5, pretrained=True, dropout_p=DROPOUT_P).to(device)
 
     # ---- Stage 1: frozen backbone, higher LR on head only ----
     model = freeze_backbone(model)
     optimizer_stage1 = torch.optim.Adam(model.classifier.parameters(), lr=1e-3, weight_decay=5e-4)
     model, _ = train_one_stage(model, train_loader, val_loader, optimizer_stage1,
-                                criterion, num_epochs=5, stage_name="stage1_efficientnet")
+                                criterion, num_epochs=5, stage_name="stage1_efficientnet_dropout")  # NEW: _dropout keeps old checkpoints safe
 
     # ---- Stage 2: unfreeze deeper layers, lower LR across all trainable params ----
     # features.6 onward is EfficientNet-B0's equivalent of ResNet-50/
@@ -90,6 +93,7 @@ if __name__ == "__main__":
         filter(lambda p: p.requires_grad, model.parameters()), lr=1e-5, weight_decay=5e-4
     )
     model, best_qwk = train_one_stage(model, train_loader, val_loader, optimizer_stage2,
-                                       criterion, num_epochs=60, stage_name="stage2_efficientnet", patience=8)
+                                       criterion, num_epochs=60, stage_name="stage2_efficientnet_dropout", patience=8)
 
     print(f"Best validation QWK: {best_qwk:.4f}")
+    print("Saved model: best_model_stage2_efficientnet_dropout.pt")

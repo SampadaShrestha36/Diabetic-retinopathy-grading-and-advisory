@@ -1,6 +1,16 @@
 """
-Step 6: Training loop.
+Step 6: Training loop (ResNet-50).
 Two-stage fine-tuning + weighted loss (for class imbalance) + QWK tracking.
+
+NEW: a Dropout layer is placed in front of the final layer (see DROPOUT_P).
+That Dropout is what lets us measure uncertainty later (Monte Carlo Dropout,
+see uncertainty.py). The trained model is saved as best_model_stage2_dropout.pt,
+so your old best_model_stage2.pt is NOT overwritten.
+
+Usage:
+    python train.py
+    python train.py --ben_graham      # Ben Graham preprocessing instead of CLAHE
+    python train.py --sampler         # oversample rare classes
 """
 
 import os
@@ -15,6 +25,11 @@ from dataset import DRDataset, get_train_transforms, get_eval_transforms
 from model import build_model, freeze_backbone, unfreeze_backbone
 
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+# NEW: how many features the Dropout layer switches off (0.3 = 30%).
+# train_densenet.py, train_efficientnet.py, test_uncertainty.py and app.py
+# all use this same value, so change it here only.
+DROPOUT_P = 0.3
 
 
 def get_class_weights(csv_path):
@@ -141,8 +156,6 @@ if __name__ == "__main__":
     # ---- Data ----
     # Combines APTOS + DDR into one pool for training, since both use the
     # same 5-class ICDR grading scale. Stratified 85/15 split for validation.
-    # Once IDRiD is downloaded, add it back as a completely separate,
-    # untouched held-out test set (never mixed into this training pool).
     import pandas as pd
     from sklearn.model_selection import train_test_split
 
@@ -166,12 +179,10 @@ if __name__ == "__main__":
     val_dataset = DRDataset("labels/combined_val_split.csv", transform=get_eval_transforms(),
                              image_size=train_image_size, use_ben_graham=USE_BEN_GRAHAM)
 
-    # WeightedRandomSampler is OFF by default now - a prior run showed it
+    # WeightedRandomSampler is OFF by default - a prior run showed it
     # made T1 (Mild) accuracy WORSE (56.8% -> 45.9%) instead of better,
     # likely from overfitting to repeatedly-oversampled rare-class images.
-    # Pass --sampler to re-enable it if you want to test it again with
-    # different settings (e.g. capped oversampling instead of pure inverse
-    # frequency).
+    # Pass --sampler to re-enable it.
     USE_SAMPLER = "--sampler" in sys.argv
 
     if USE_SAMPLER:
@@ -193,22 +204,23 @@ if __name__ == "__main__":
     criterion = nn.CrossEntropyLoss(weight=class_weights)
 
     # ---- Model ----
-    model = build_model(num_classes=5, pretrained=True).to(device)
+    # NEW: dropout_p adds the Dropout layer in front of the final layer
+    model = build_model(num_classes=5, pretrained=True, dropout_p=DROPOUT_P).to(device)
 
     # ---- Stage 1: frozen backbone, higher LR on head only ----
     model = freeze_backbone(model)
     optimizer_stage1 = torch.optim.Adam(model.fc.parameters(), lr=1e-3, weight_decay=5e-4)
+    # NEW: stage name ends in _dropout so the old checkpoints are not overwritten
     model, _ = train_one_stage(model, train_loader, val_loader, optimizer_stage1,
-                                criterion, num_epochs=5, stage_name="stage1")
+                                criterion, num_epochs=5, stage_name="stage1_dropout")
 
     # ---- Stage 2: unfreeze deeper layers, lower LR across all trainable params ----
-    model = unfreeze_backbone(model, unfreeze_from_layer="layer2")
+    model = unfreeze_backbone(model, unfreeze_from_layer="layer3")
     optimizer_stage2 = torch.optim.Adam(
         filter(lambda p: p.requires_grad, model.parameters()), lr=1e-5, weight_decay=5e-4
     )
     model, best_qwk = train_one_stage(model, train_loader, val_loader, optimizer_stage2,
-                                       criterion, num_epochs=60, stage_name="stage2", patience=8)
+                                       criterion, num_epochs=60, stage_name="stage2_dropout", patience=8)
 
     print(f"Best validation QWK: {best_qwk:.4f}")
-    print("Note: this run used a combined APTOS+DDR train/val split. Add IDRiD "
-          "as a separate held-out test set for a true cross-population evaluation.")
+    print("Saved model: best_model_stage2_dropout.pt")

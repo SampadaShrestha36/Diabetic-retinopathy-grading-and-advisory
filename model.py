@@ -1,21 +1,37 @@
 """
 Step 5: ResNet-50 model, adapted for 5-class DR grading.
+
+dropout_p > 0 puts a Dropout layer in front of the final classification
+layer. That Dropout is what Monte Carlo Dropout samples from (see
+uncertainty.py). With dropout_p=0 (the default) the model is exactly the
+original one, so existing checkpoints still load unchanged.
 """
 
 import torch.nn as nn
 from torchvision import models
 
 
-def build_model(num_classes=5, pretrained=True):
+def build_model(num_classes=5, pretrained=True, dropout_p=0.0):
     """
     Loads ResNet-50 pretrained on ImageNet, and replaces the final
     1000-class layer with a 5-class layer for DR grading (0-4).
+
+    dropout_p: if > 0, model.fc becomes Sequential(Dropout, Linear), so the
+    classifier's parameters are named fc.1.weight / fc.1.bias instead of
+    fc.weight / fc.bias (uncertainty.load_state_dict_flexible handles that
+    when loading older checkpoints).
     """
     model = models.resnet50(weights="IMAGENET1K_V2" if pretrained else None)
 
     # model.fc is the final classification layer — swap it out
     num_features = model.fc.in_features
-    model.fc = nn.Linear(num_features, num_classes)
+    if dropout_p > 0:
+        model.fc = nn.Sequential(
+            nn.Dropout(p=dropout_p),
+            nn.Linear(num_features, num_classes),
+        )
+    else:
+        model.fc = nn.Linear(num_features, num_classes)
 
     return model
 

@@ -1,13 +1,17 @@
 """
 Step 5 (EfficientNet-B0 variant): EfficientNet-B0 model, adapted for
 5-class DR grading.
+
+dropout_p > 0 puts a Dropout layer in front of the final classification
+layer for Monte Carlo Dropout (see uncertainty.py). dropout_p=0 (default)
+keeps the original single-Linear head, so existing checkpoints still load.
 """
 
 import torch.nn as nn
 from torchvision import models
 
 
-def build_model(num_classes=5, pretrained=True):
+def build_model(num_classes=5, pretrained=True, dropout_p=0.0):
     """
     Loads EfficientNet-B0 pretrained on ImageNet, and replaces the final
     1000-class layer with a 5-class layer for DR grading (0-4).
@@ -16,10 +20,15 @@ def build_model(num_classes=5, pretrained=True):
 
     # model.classifier is nn.Sequential(Dropout, Linear) by default.
     # model.classifier[1] is the final classification layer — swap the
-    # whole classifier out for a single Linear, matching the ResNet/
-    # DenseNet variants' head (model.fc / model.classifier there).
+    # whole classifier out, matching the ResNet/DenseNet variants' head.
     num_features = model.classifier[1].in_features
-    model.classifier = nn.Linear(num_features, num_classes)
+    if dropout_p > 0:
+        model.classifier = nn.Sequential(
+            nn.Dropout(p=dropout_p),
+            nn.Linear(num_features, num_classes),
+        )
+    else:
+        model.classifier = nn.Linear(num_features, num_classes)
 
     return model
 
@@ -44,8 +53,7 @@ def unfreeze_backbone(model, unfreeze_from_layer="features.6"):
     of 9 blocks: features.0 (stem conv) -> features.1..7 (7 MBConv
     stages) -> features.8 (final 1x1 conv). Default "features.6"
     unfreezes features.6, features.7, features.8, and classifier —
-    leaving features.0-5 (generic low-level features) frozen, mirroring
-    ResNet-50/DenseNet-121's "roughly back half of the backbone" default.
+    leaving features.0-5 (generic low-level features) frozen.
     """
     unfreeze = False
     for name, param in model.named_parameters():
@@ -60,13 +68,9 @@ def unfreeze_backbone(model, unfreeze_from_layer="features.6"):
 if __name__ == "__main__":
     model = build_model(num_classes=5, pretrained=True)
 
-    # Stage 1: train only the new head
     model = freeze_backbone(model)
     print("Stage 1: backbone frozen, only classifier layer trainable")
 
-    # ... train for a few epochs here ...
-
-    # Stage 2: unfreeze deeper layers, continue training at a lower LR
     model = unfreeze_backbone(model, unfreeze_from_layer="features.6")
     print("Stage 2: features.6, features.7, features.8, and classifier are now trainable")
 
