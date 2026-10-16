@@ -1,3 +1,5 @@
+/.env
+.env.*
 myenv
 .venv
 aptos2019-blindness-detection.zip
