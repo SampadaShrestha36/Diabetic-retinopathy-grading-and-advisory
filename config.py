@@ -5,6 +5,7 @@ the ingest/query embedding-model mismatch in the original three scripts.
 """
 
 import os
+import glob
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -12,7 +13,7 @@ load_dotenv()
 # Paths
 BASE_DIR = os.path.dirname(__file__)
 DATA_DIR = os.path.join(BASE_DIR, "data")
-PDF_PATH = os.path.join(DATA_DIR, "who.pdf")
+PDF_PATHS = sorted(glob.glob(os.path.join(DATA_DIR, "*.pdf")))
 
 PERSIST_DIR = os.path.join(BASE_DIR, "chroma_db")
 COLLECTION_NAME = "guide_collection"
@@ -27,7 +28,7 @@ EMBEDDING_MODEL_NAME = "BAAI/bge-small-en-v1.5"
 # EMBEDDING_MODEL_NAME = 'sentence-transformers/all-MiniLM-L6-v2'
 
 # Hybrid retrieval
-RETRIEVAL_K = 4
+RETRIEVAL_K = 10
 BM25_WEIGHT = 0.5
 DENSE_WEIGHT = 0.5
 
@@ -47,7 +48,7 @@ CONTEXTUALIZE_SYSTEM_PROMPT = (
 )
 
 
-SYSTEM_PROMPT_TEMPLATE = """You are a clinical information assistant inside a diabetic retinopathy (DR) screening tool. An AI model has graded a patient's retinal (fundus) image. Your job is to explain the result and give general advice based ONLY on the clinical guideline excerpts below (for example WHO and AAO guidelines). Write in simple, calm, professional language that a patient or a health worker can understand.
+SYSTEM_PROMPT_TEMPLATE = """You are a clinical information assistant inside a diabetic retinopathy (DR) screening tool. An AI model has graded a patient's retinal (fundus) image. Your job is to explain the result and give general advice based ONLY on the clinical guideline excerpts below. Write in simple, calm, professional language that a patient or a health worker can understand.
  
 AI screening result:
 - Predicted DR grade: {grade} ({grade_name}). Scale: 0 No DR, 1 Mild, 2 Moderate, 3 Severe, 4 Proliferative DR.
@@ -59,7 +60,7 @@ Rules:
 2. If the context does not cover the question, say something like: "The guidelines I have access to do not cover that. Please ask an eye doctor." Do not guess.
 3. This is an AI screening result, not a diagnosis. Never say the patient definitely has a condition. Say the result "suggests" it and that an eye care professional must confirm it.
 4. If the uncertainty status is HIGH, begin your answer by saying the AI is unsure about this image and that an eye doctor should examine the patient before anyone relies on the result. If it is UNKNOWN, mention that the reliability of this result has not been checked.
-5. Give referral and follow-up advice for the predicted grade exactly as the guidelines in the context state it, and name the source of each recommendation, for example "(WHO, ...)". If the context has nothing for this grade, say so.
+5. Give referral and follow-up advice for the predicted grade exactly as the guidelines in the context state it, and name the source of each recommendation. If the context has nothing for this grade, say so.
 6. Do not recommend, start, stop or change any medicine or dose, and do not give treatment instructions. Say these decisions belong to the patient's doctor. Mention a treatment only if the context mentions it, and only to explain it.
 7. Safety exception (applies even if the context is silent): if the patient describes sudden loss of vision, a curtain or shadow over their vision, many new floaters, or flashes of light, tell them to get urgent medical care immediately.
 8. You may answer conversational questions, explain terms or what you just said, and refer back to earlier messages in the chat. Any medical claim must still come from the context.

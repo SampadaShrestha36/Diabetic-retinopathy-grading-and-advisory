@@ -7,10 +7,11 @@ from langchain_huggingface import HuggingFaceEmbeddings
 from langchain_classic.retrievers import EnsembleRetriever
 from langchain_community.retrievers import BM25Retriever
 from langchain_core. documents import Document
+from langchain_core.runnables import RunnableLambda
 import config
 # config path
 # for loading pdf
-PDF_PATH=config.PDF_PATH
+PDF_PATHS=config.PDF_PATHS
 # for storing vector embeddings in chroma db
 PERSIST_DIR=config.PERSIST_DIR
 # vector db name
@@ -24,11 +25,15 @@ chunk_overlap = config.CHUNK_OVERLAP
 EMBEDDING_MODEL_NAME=config.EMBEDDING_MODEL_NAME
 
 # load the pdf file
-def load_pdf(pdf_path):
-    if not os.path.exists(pdf_path):
-        raise ValueError(f"PDF file not found at {pdf_path}")
-    loader = PyPDFLoader(pdf_path)
-    docs = loader.load()
+def load_pdfs(pdf_paths):
+    if not pdf_paths:
+        raise ValueError(f"No PDF files found in {config.DATA_DIR}")
+
+    docs = []
+    for pdf_path in pdf_paths:
+        if not os.path.exists(pdf_path):
+            raise ValueError(f"PDF file not found at {pdf_path}")
+        docs.extend(PyPDFLoader(pdf_path).load())
     return docs
 
 def clean_text(text):
@@ -60,24 +65,35 @@ def get_embeddings():
 def build_vector_store(chunks, persist_directory=PERSIST_DIR, collection_name=COLLECTION_NAME):
     embeddings = get_embeddings()
     vector_store = Chroma(collection_name=collection_name, embedding_function=embeddings, persist_directory=persist_directory)
-    existing_count=vector_store._collection.count()
-
-    # if already contains data, skip, return existing vector store
-    if existing_count>0:
-        return vector_store
-    vector_store.add_documents(chunks)
+    if vector_store._collection.count() == 0:
+        vector_store.add_documents(chunks)
     return vector_store
 
+def select_top_k_from_multiple_sources(documents, top_k):
+    results = []
+    sources = set()
+    for doc in documents:
+        source = doc.metadata.get("source")
+        if source not in sources:
+            results.append(doc)
+            sources.add(source)
+        if len(sources) == 3 or len(results) == top_k:
+            break
+    results.extend(doc for doc in documents if doc not in results)
+    return results[:top_k]
+
 # retrievers
-def build_hybrid_retriever(vector_store, chunks, top_k=4 ,dense_weight=0.5, bm25_weight=0.5):
+def build_hybrid_retriever(vector_store, chunks, top_k=config.RETRIEVAL_K, dense_weight=0.5, bm25_weight=0.5):
     # bm25 retriever
     bm25_retriever = BM25Retriever.from_documents(chunks)
-    bm25_retriever.k = top_k
+    bm25_retriever.k = top_k * 3
     # semantic retriever
-    dense_retriever = vector_store.as_retriever(search_kwargs={"k": top_k})
+    dense_retriever = vector_store.as_retriever(search_kwargs={"k": top_k * 3})
     # hybrid them with 50% bm25 and 50% semantic retrieval
     hybrid_retriever = EnsembleRetriever(retrievers=[bm25_retriever, dense_retriever], weights=[bm25_weight, dense_weight])
-    return hybrid_retriever
+    return RunnableLambda(
+        lambda query: select_top_k_from_multiple_sources(hybrid_retriever.invoke(query), top_k)
+    )
 
 # test function to test hybrid retriever
 def test_hybrid_retriever( retriever, query):
@@ -106,21 +122,23 @@ def rebuild_bm25_retriever(vector_store, top_k=config.RETRIEVAL_K):
 # build hybrid retriever
 def build_hybrid_retriever_from_store(vector_store, top_k=config.RETRIEVAL_K ,dense_weight=config.DENSE_WEIGHT, bm25_weight=config.BM25_WEIGHT):
     # bm25 retriever
-    bm25_retriever = rebuild_bm25_retriever(vector_store, top_k=top_k)
+    bm25_retriever = rebuild_bm25_retriever(vector_store, top_k=top_k * 3)
     # semantic retriever
-    dense_retriever = vector_store.as_retriever(search_kwargs={"k": top_k})
+    dense_retriever = vector_store.as_retriever(search_kwargs={"k": top_k * 3})
     # hybrid them with 50% bm25 and 50% semantic retrieval
     hybrid_retriever = EnsembleRetriever(retrievers=[bm25_retriever, dense_retriever], weights=[bm25_weight, dense_weight])
-    return hybrid_retriever
+    return RunnableLambda(
+        lambda query: select_top_k_from_multiple_sources(hybrid_retriever.invoke(query), top_k)
+    )
 
 # run ingest pipeline
-def run_ingest_pipeline(pdf_path=PDF_PATH, persist_dir=PERSIST_DIR):
-    raw_docs = load_pdf(pdf_path)
+def run_ingest_pipeline(pdf_paths=PDF_PATHS, persist_dir=PERSIST_DIR):
+    raw_docs = load_pdfs(pdf_paths)
     cleaned_docs = clean_documents(raw_docs)
     chunks = chunk_documents(cleaned_docs)
     vector_store = build_vector_store(chunks, persist_directory=persist_dir)
     hybrid_retriever = build_hybrid_retriever_from_store(vector_store)
-    return vector_store,hybrid_retriever
+    return vector_store, hybrid_retriever
 
 if __name__ == "__main__":
     store, _ = run_ingest_pipeline()

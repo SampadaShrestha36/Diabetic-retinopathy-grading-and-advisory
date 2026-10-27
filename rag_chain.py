@@ -14,7 +14,7 @@ from langchain_classic.chains import create_history_aware_retriever, create_retr
 from langchain_classic.chains.combine_documents import create_stuff_documents_chain
 from langchain_chroma import Chroma
 from langchain_core.chat_history import BaseChatMessageHistory, InMemoryChatMessageHistory
-from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
+from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder, PromptTemplate
 from langchain_core.runnables.history import RunnableWithMessageHistory
 from langchain_openai import ChatOpenAI
 
@@ -68,7 +68,14 @@ def build_history_aware_retriever(llm, vectorstore):
 
 
 def build_rag_chain(llm, history_aware_retriever):
-    document_chain = create_stuff_documents_chain(llm, build_answer_prompt())
+    document_prompt = PromptTemplate.from_template(
+        "Source: {source}\n{page_content}"
+    )
+    document_chain = create_stuff_documents_chain(
+        llm,
+        build_answer_prompt(),
+        document_prompt=document_prompt,
+    )
     return create_retrieval_chain(history_aware_retriever, document_chain)
 
 
