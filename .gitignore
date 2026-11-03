@@ -5,3 +5,6 @@ myenv
 aptos2019-blindness-detection.zip
 data/
 *.zip
+media/
+db.sqlite3
+__pycache__/
