@@ -255,8 +255,6 @@ def result_card(predicted_class, confidence, uncertainty, spread, threshold, sta
       <div class="dr-metric-value">{confidence:.1%}</div></div>
     <div class="dr-metric"><div class="dr-metric-label">Uncertainty</div>
       <div class="dr-metric-value">{uncertainty:.3f}</div></div>
-    <div class="dr-metric"><div class="dr-metric-label">Spread</div>
-      <div class="dr-metric-value">{spread:.3f}</div></div>
   </div>
   <div class="dr-muted">Uncertainty from Monte Carlo Dropout ({NUM_PASSES} passes)</div>
   <div class="dr-meter">{threshold_mark}<div class="dr-meter-fill" style="left:{meter_position:.1f}%"></div></div>
